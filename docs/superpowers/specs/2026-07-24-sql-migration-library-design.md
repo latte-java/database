@@ -1,0 +1,208 @@
+# SQL Migration Library — Design
+
+**Date:** 2026-07-24
+**Module:** `org.lattejava.database` (latte-java `database` project)
+**Status:** Draft for review
+
+## Purpose
+
+A zero-dependency Java library that applies SQL migration scripts to a database in SemVer
+order, tracks applied versions in a database table, verifies checksums of previously applied
+migrations, and safely coordinates concurrent JVMs via database locking.
+
+## Decisions made during brainstorming
+
+| Topic | Decision |
+|---|---|
+| Supported databases | PostgreSQL, MySQL/MariaDB, H2, plus a generic ANSI fallback for anything else JDBC |
+| Script execution | Dialect-aware statement splitter; execute statement-by-statement |
+| Dependencies | Zero runtime dependencies (JDK only); JDBC drivers are test-scope |
+| Architecture | Small focused components behind a single public entry point |
+| Out-of-order migrations | Fail fast with `MigrationException` |
+| Testing | H2 in-memory; PostgreSQL and MySQL on localhost (native or Docker) |
+
+## Public API
+
+Everything lives in a new package `org.lattejava.database.migration`, exported from the
+module. The main module adds `requires transitive java.sql` (a `Connection` appears in the
+public API).
+
+```java
+Migrator m = new Migrator(connection, Path.of("db/migrations"));            // directory
+Migrator m = new Migrator(connection, Path.of("db/migrations"), "schema_versions");
+Migrator m = new Migrator(connection, "db/migrations");                     // classpath location
+Migrator m = new Migrator(connection, "db/migrations", "schema_versions");
+
+List<Version> applied = m.migrate();  // throws MigrationException (ChecksumException is a subclass)
+```
+
+Public types:
+
+- **`Migrator`** — the single entry point. Constructed with a `Connection`, a location
+  (`Path` for a directory, `String` for a classpath location), and an optional version-table
+  name. The table name defaults to `versions`; when a name is passed, that name is used both
+  for reads and for table creation. (This is the intended reading of "creates it using the
+  name `versions`" — `versions` is the default, not a hardcoded creation name.)
+- **`Version`** — a record implementing strict SemVer 2.0.0: `major`, `minor`, `patch`,
+  optional pre-release identifiers. Implements `Comparable` with semver.org precedence rules
+  (numeric identifiers compare numerically, alphanumeric lexically, pre-release sorts before
+  the release). Build metadata (`+build`) is **rejected** in migration file names because two
+  files could then tie in precedence while being distinct files.
+- **`Migration`** — a record: `Version version`, `String contents` (UTF-8), `String checksum`
+  (lowercase hex SHA-256 of the file's raw bytes).
+- **`MigrationException extends Exception`** — checked; thrown for version-table creation
+  failure, invalid migration file names, duplicate versions, out-of-order migrations, lock
+  failures, and SQL failures while applying a migration (cause is the `SQLException`; message
+  includes the version and the failing statement's index and first line).
+- **`ChecksumException extends MigrationException`** — checked; thrown when a recorded
+  version's checksum does not match the corresponding file, or when no file exists for a
+  recorded version. Collects **all** mismatches before throwing and reports them together.
+- **`SqlScriptParser`** — public (so the test module can unit-test it directly); splits a
+  script into executable statements for a given dialect.
+
+Connection ownership: the caller owns the `Connection`. The library never closes it, and it
+restores the connection's original `autoCommit` state before returning or throwing.
+
+## The versions table
+
+```sql
+CREATE TABLE versions (
+  version      VARCHAR(255) NOT NULL PRIMARY KEY,
+  checksum     CHAR(64)     NOT NULL,
+  installed_at TIMESTAMP    NOT NULL
+)
+```
+
+- `version` — the exact base file name of the migration (e.g. `1.36.3`). The primary key
+  doubles as a hard backstop against double-application: even if locking were defeated, two
+  JVMs cannot both record the same version.
+- `checksum` — lowercase hex SHA-256 of the migration file's bytes at the time it ran.
+- `installed_at` — when the migration completed.
+
+Existence is checked via `DatabaseMetaData.getTables` (checking as-given, upper-, and
+lower-case forms to survive identifier-folding differences). If absent, the table is created
+with the configured name. First-run race: if `CREATE TABLE` fails, existence is re-checked —
+another JVM may have won the race; if the table now exists, proceed, otherwise throw
+`MigrationException`.
+
+## Migration files
+
+- A migration is a file named `<semver>.sql` (e.g. `1.36.3.sql`, `2.0.0-beta.1.sql`).
+- Directory source: all `*.sql` files directly in the directory (no recursion). Non-`.sql`
+  files are ignored. A `.sql` file whose base name is not valid SemVer → `MigrationException`
+  (a misnamed migration silently skipped is worse than a hard failure).
+- Classpath source: the location is resolved via `ClassLoader.getResources` (context class
+  loader, falling back to the library's own). Both `file:` URLs (exploded classpath
+  directories) and `jar:` URLs (entries listed via `JarFile`) are supported. Note: resources
+  inside named JPMS modules are subject to resource encapsulation; users of modular jars must
+  open the resource package or use the directory form.
+- Contents are read as UTF-8. The checksum is computed over the **raw bytes** — reformatting,
+  re-encoding, or changing line endings of an applied migration changes its checksum and will
+  fail verification. This is deliberate.
+- Two files whose versions compare equal in SemVer precedence → `MigrationException`.
+
+## Dialects
+
+Dialect is detected from `DatabaseMetaData.getDatabaseProductName()` and is an internal
+(package-private) abstraction — not a public SPI. Four implementations:
+
+| Dialect | Products | Locking | Splitter extras |
+|---|---|---|---|
+| PostgreSQL | PostgreSQL | Session advisory lock: `pg_advisory_lock(key)` where `key` is the first 8 bytes of SHA-256 of the qualified table name | Dollar-quoting `$tag$…$tag$`, `E'…'` backslash escapes, nested block comments |
+| MySQL | MySQL, MariaDB | Session advisory lock: `GET_LOCK('<table>.migration', -1)` (infinite wait) | Backtick identifiers, backslash escapes in strings, `#` line comments, `DELIMITER` directives |
+| H2 | H2 | `SELECT * FROM <table> FOR UPDATE` inside each migration's transaction, plus the PK backstop | Standard rules only |
+| Generic | everything else (incl. HSQLDB) | Same as H2 | Standard rules only |
+
+Why advisory locks instead of literally locking the table on PostgreSQL/MySQL: each migration
+commits its own transaction, and a `LOCK TABLE` is released at commit — the lock would drop
+between migrations, letting another JVM interleave. Session-scoped advisory locks are held
+across commits, are automatically released if the JVM crashes (connection death), and are the
+standard tool for exactly this job. The *intent* of "lock the versions table" — mutual
+exclusion of concurrent migrators — is preserved; the doc flags this as a deliberate deviation
+from the literal wording. Advisory locks are acquired with an infinite wait: the other JVM
+holding the lock is running our migrations, and waiting for it is exactly what we want.
+
+On H2/Generic there is no session-scoped lock, so each migration's transaction starts with
+`SELECT … FOR UPDATE` on the versions table and re-checks that the migration is still
+unapplied. On a completely empty table this cannot serialize two racers perfectly; the PK
+constraint is the final guard (the loser's insert fails and it rolls back / reports). This
+best-effort window is documented as a limitation; H2's typical role (tests, single-node dev)
+makes it acceptable.
+
+## SQL script parsing
+
+`SqlScriptParser` is a single-pass lexer, parameterized by dialect capabilities:
+
+- Understood everywhere: `--` line comments, `/* … */` block comments, `'…'` strings with
+  `''` escaping, `"…"` quoted identifiers, `;` statement terminator at top level.
+- PostgreSQL adds: dollar-quoting with optional tags (`$$…$$`, `$body$…$body$`), `E'…'`
+  strings with backslash escapes, nested block comments.
+- MySQL adds: `` `…` `` identifiers, backslash escapes inside strings, `#` line comments, and
+  client-side `DELIMITER <token>` directives — a `DELIMITER` line changes the active statement
+  terminator and is not sent to the server, exactly like the `mysql` CLI. This is how stored
+  procedure bodies containing `;` are handled.
+- Comments and whitespace-only fragments are not sent; statement text otherwise keeps its
+  original formatting (newlines intact) so server-side error positions stay meaningful.
+- Each produced statement carries its index and source line number for error reporting.
+
+## The migrate() algorithm
+
+1. Detect dialect; verify/create the versions table (see above).
+2. Load all rows from the versions table; parse each `version` as SemVer (a row whose
+   version does not parse — e.g. hand-edited — is a `MigrationException`); sort by precedence.
+3. Load all migrations from the source; sort by precedence.
+4. **Verify checksums**: for every table row, find the migration with the same version string.
+   Missing file or different checksum → collect; if any collected → `ChecksumException`.
+5. Compute pending = migrations whose version is not in the table. Any pending version with
+   precedence **lower** than the highest applied version → `MigrationException`
+   (out-of-order). No pending → restore connection state and return an empty list.
+6. Acquire the dialect lock (advisory lock on PG/MySQL, acquired once for the whole run).
+7. **Reload** the table rows and recompute steps 4–5 — another JVM may have migrated while we
+   waited on the lock. If nothing is pending anymore, release the lock and return.
+8. For each pending migration in SemVer order:
+   1. Begin a transaction (`autoCommit = false`).
+   2. H2/Generic only: `SELECT … FOR UPDATE` on the versions table; skip if this version
+      appeared.
+   3. Split the script; execute each statement with `Statement.execute()`.
+   4. Insert the row (`version`, `checksum`, now) into the versions table.
+   5. Commit.
+   6. On any `SQLException`: roll back, release the lock, restore the connection, and throw
+      `MigrationException` naming the version and statement. On PostgreSQL the failed
+      migration leaves no trace (transactional DDL). On MySQL/MariaDB, DDL statements
+      implicitly commit, so a failed migration can leave partial schema changes — documented
+      loudly; the version row is not written either way, so a fixed script re-runs from the
+      failed migration.
+9. Release the lock, restore `autoCommit`, return the list of applied versions.
+
+## Testing
+
+Test-scope dependencies added to `project.latte`: `org.postgresql:postgresql`,
+`com.mysql:mysql-connector-j`, `com.h2database:h2` (versions chosen at implementation time).
+The existing `Placeholder`/`PlaceholderTest` files are deleted.
+
+- **Unit tests** (no database): `Version` parsing and precedence (semver.org fixture cases,
+  including pre-release ordering and rejection of build metadata); `SqlScriptParser` per
+  dialect — comments, string edge cases, dollar-quoting, nested comments, `DELIMITER`
+  procedures, `#` comments, statements without trailing `;`; source loading from a directory
+  and from the classpath (including from a jar built on the fly); checksum stability.
+- **H2 integration** (in-memory, always runs): fresh database creates the table and applies
+  everything; second run is a no-op; custom table name; modified applied file →
+  `ChecksumException` (reporting all mismatches); deleted applied file → `ChecksumException`;
+  out-of-order file → `MigrationException`; failing statement → `MigrationException` and no
+  version row recorded.
+- **PostgreSQL / MySQL integration** (connects to localhost — native or Docker; throws
+  TestNG `SkipException` with a clear message when unreachable): full migrate flow; stored
+  procedure scripts (`$$` bodies on PG, `DELIMITER` bodies on MySQL); rollback behavior on
+  failure (PG: nothing applied; MySQL: version row absent); concurrency — two threads with
+  separate connections race `migrate()` and every migration is applied exactly once; lock
+  waiting — second connection blocks until the first finishes.
+
+Connection details for local databases come from environment variables with sensible defaults
+(e.g. `MIGRATION_TEST_PG_URL`, defaulting to `jdbc:postgresql://localhost:5432/...`); exact
+names settled in the implementation plan.
+
+## Out of scope (deliberately)
+
+- Undo/rollback migrations, repeatable migrations, placeholders/templating, callbacks,
+  multiple schemas, baseline-ing an existing database, configurable lock timeouts, and a CLI.
+  All are YAGNI for the first version and can be added later without breaking the API.
