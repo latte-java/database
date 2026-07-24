@@ -67,9 +67,9 @@ restores the connection's original `autoCommit` state before returning or throwi
 
 ```sql
 CREATE TABLE versions (
-  version      VARCHAR(255) NOT NULL PRIMARY KEY,
-  checksum     CHAR(64)     NOT NULL,
-  installed_at TIMESTAMP    NOT NULL
+  version           VARCHAR(255) NOT NULL PRIMARY KEY,
+  checksum          CHAR(64)     NOT NULL,
+  installed_instant BIGINT       NOT NULL
 )
 ```
 
@@ -77,7 +77,10 @@ CREATE TABLE versions (
   doubles as a hard backstop against double-application: even if locking were defeated, two
   JVMs cannot both record the same version.
 - `checksum` — lowercase hex SHA-256 of the migration file's bytes at the time it ran.
-- `installed_at` — when the migration completed.
+- `installed_instant` — when the migration completed, as epoch milliseconds UTC
+  (`Instant.now().toEpochMilli()`, written via `setLong`). BIGINT over TIMESTAMP keeps the
+  DDL and semantics identical across all dialects — no timezone conversion, no MySQL
+  TIMESTAMP/DATETIME split, no JDBC 4.2 driver-support concerns in the generic fallback.
 
 Existence is checked via `DatabaseMetaData.getTables` (checking as-given, upper-, and
 lower-case forms to survive identifier-folding differences). If absent, the table is created
