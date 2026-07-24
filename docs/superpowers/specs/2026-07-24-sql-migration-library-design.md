@@ -57,7 +57,7 @@ Public types:
 - **`ChecksumException extends MigrationException`** — checked; thrown when a recorded
   version's checksum does not match the corresponding file, or when no file exists for a
   recorded version. Collects **all** mismatches before throwing and reports them together.
-- **`SqlScriptParser`** — public (so the test module can unit-test it directly); splits a
+- **`SQLScriptParser`** — public (so the test module can unit-test it directly); splits a
   script into executable statements for a given dialect.
 
 Connection ownership: the caller owns the `Connection`. The library never closes it, and it
@@ -134,7 +134,7 @@ makes it acceptable.
 
 ## SQL script parsing
 
-`SqlScriptParser` is a single-pass lexer, parameterized by dialect capabilities:
+`SQLScriptParser` is a single-pass lexer, parameterized by dialect capabilities:
 
 - Understood everywhere: `--` line comments, `/* … */` block comments, `'…'` strings with
   `''` escaping, `"…"` quoted identifiers, `;` statement terminator at top level.
@@ -184,7 +184,7 @@ Test-scope dependencies added to `project.latte`: `org.postgresql:postgresql`,
 The existing `Placeholder`/`PlaceholderTest` files are deleted.
 
 - **Unit tests** (no database): `Version` parsing and precedence (semver.org fixture cases,
-  including pre-release ordering and rejection of build metadata); `SqlScriptParser` per
+  including pre-release ordering and rejection of build metadata); `SQLScriptParser` per
   dialect — comments, string edge cases, dollar-quoting, nested comments, `DELIMITER`
   procedures, `#` comments, statements without trailing `;`; source loading from a directory
   and from the classpath (including from a jar built on the fly); checksum stability.
