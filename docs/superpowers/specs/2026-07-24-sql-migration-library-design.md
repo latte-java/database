@@ -84,9 +84,10 @@ CREATE TABLE versions (
 
 Existence is checked via `DatabaseMetaData.getTables` (checking as-given, upper-, and
 lower-case forms to survive identifier-folding differences). If absent, the table is created
-with the configured name. First-run race: if `CREATE TABLE` fails, existence is re-checked —
-another JVM may have won the race; if the table now exists, proceed, otherwise throw
-`MigrationException`.
+with the configured name. First-run race: on PostgreSQL/MySQL the advisory lock is already
+held when this runs (it does not depend on the table existing), so creation is serialized;
+on H2/Generic, if `CREATE TABLE` fails, existence is re-checked — another JVM may have won
+the race; if the table now exists, proceed, otherwise throw `MigrationException`.
 
 ## Migration files
 
@@ -150,32 +151,35 @@ makes it acceptable.
 
 ## The migrate() algorithm
 
-1. Detect dialect; verify/create the versions table (see above).
-2. Load all rows from the versions table; parse each `version` as SemVer (a row whose
+1. Detect dialect; acquire the dialect lock **up front**. Advisory locks (PG/MySQL) exist
+   independently of any table, so the entire run — including first-run table creation —
+   happens under mutual exclusion, and no re-check after locking is ever needed. H2/Generic
+   has no session-scoped lock to take here; its protection is per-migration (see Dialects).
+2. Verify/create the versions table (see above).
+3. Load all rows from the versions table; parse each `version` as SemVer (a row whose
    version does not parse — e.g. hand-edited — is a `MigrationException`); sort by precedence.
-3. Load all migrations from the source; sort by precedence.
-4. **Verify checksums**: for every table row, find the migration with the same version string.
+4. Load all migrations from the source; sort by precedence.
+5. **Verify checksums**: for every table row, find the migration with the same version string.
    Missing file or different checksum → collect; if any collected → `ChecksumException`.
-5. Compute pending = migrations whose version is not in the table. Any pending version with
+6. Compute pending = migrations whose version is not in the table. Any pending version with
    precedence **lower** than the highest applied version → `MigrationException`
-   (out-of-order). No pending → restore connection state and return an empty list.
-6. Acquire the dialect lock (advisory lock on PG/MySQL, acquired once for the whole run).
-7. **Reload** the table rows and recompute steps 4–5 — another JVM may have migrated while we
-   waited on the lock. If nothing is pending anymore, release the lock and return.
-8. For each pending migration in SemVer order:
+   (out-of-order).
+7. For each pending migration in SemVer order:
    1. Begin a transaction (`autoCommit = false`).
    2. H2/Generic only: `SELECT … FOR UPDATE` on the versions table; skip if this version
       appeared.
    3. Split the script; execute each statement with `Statement.execute()`.
    4. Insert the row (`version`, `checksum`, now) into the versions table.
    5. Commit.
-   6. On any `SQLException`: roll back, release the lock, restore the connection, and throw
-      `MigrationException` naming the version and statement. On PostgreSQL the failed
+   6. On any `SQLException`: roll back and throw `MigrationException` naming the version
+      and statement. On PostgreSQL the failed
       migration leaves no trace (transactional DDL). On MySQL/MariaDB, DDL statements
       implicitly commit, so a failed migration can leave partial schema changes — documented
       loudly; the version row is not written either way, so a fixed script re-runs from the
       failed migration.
-9. Release the lock, restore `autoCommit`, return the list of applied versions.
+8. Release the lock and restore `autoCommit` in a `finally` — every exit path (success,
+   nothing pending, `ChecksumException`, `MigrationException`) unlocks. Return the list of
+   applied versions (empty when nothing was pending).
 
 ## Testing
 
