@@ -187,8 +187,13 @@ Test-scope dependencies added to `project.latte`: `org.postgresql:postgresql`,
 `com.mysql:mysql-connector-j`, `com.h2database:h2` (versions chosen at implementation time).
 The existing `Placeholder`/`PlaceholderTest` files are deleted.
 
-All tests are integration tests driven through the `Migrator` public API — there are no
-isolated unit tests. The splitter's correctness criterion is "the real engine accepted
+With one exception, all tests are integration tests driven through the `Migrator` public
+API. The exception is a single unit-test class for `Version` (already public) that pins
+SemVer 2.0.0 compliance directly: parsing of valid/invalid versions, the semver.org
+precedence fixtures (numeric vs. alphanumeric identifiers, `1.2.0 < 1.10.0`, pre-release
+before release, `1.0.0-alpha < 1.0.0-alpha.1 < 1.0.0-beta.2 < 1.0.0`), and rejection of
+build metadata. Everything else is integration-tested: the splitter's correctness criterion
+is "the real engine accepted
 exactly what we sent," which asserting on split output in a unit test can only assume; the
 same goes for SemVer ordering (observed through application order and the versions table)
 and source loading. H2 scenarios always run; PostgreSQL and MySQL scenarios connect to
