@@ -23,6 +23,7 @@ project(group: "org.lattejava", name: "database", version: "0.1.0", licenses: ["
 }
 
 // Plugins
+database = loadPlugin(id: "org.lattejava.plugin:database:0.4.0")
 dependency = loadPlugin(id: "org.lattejava.plugin:dependency:0.4.0")
 idea = loadPlugin(id: "org.lattejava.plugin:idea:0.4.1")
 java = loadPlugin(id: "org.lattejava.plugin:java:0.4.4")
@@ -42,7 +43,14 @@ target(name: "build", description: "Compiles and JARs the project") {
   java.jar()
 }
 
-target(name: "test", description: "Runs the project's tests", dependsOn: ["build"]) {
+target(name: "test-database", description: "Creates the test databases") {
+  database.settings.type = "mysql"
+  database.createTestDatabase()
+  database.settings.type = "postgresql"
+  database.createTestDatabase()
+}
+
+target(name: "test", description: "Runs the project's tests", dependsOn: ["build", "test-database"]) {
   javaTestNG.test()
 }
 

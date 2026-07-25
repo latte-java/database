@@ -450,6 +450,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.lattejava.database.migration.internal.*;
+
 interface MigrationSource {
   List<Migration> load() throws MigrationException;
 
@@ -502,6 +504,8 @@ package org.lattejava.database.migration;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+
+import org.lattejava.database.migration.internal.*;
 
 final class DirectoryMigrationSource implements MigrationSource {
   private final Path directory;
@@ -560,6 +564,8 @@ import java.util.Enumeration;
 import java.util.List;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+
+import org.lattejava.database.migration.internal.*;
 
 final class ClasspathMigrationSource implements MigrationSource {
   private final String location;
@@ -675,6 +681,8 @@ import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.util.Locale;
 
+import org.lattejava.database.migration.internal.*;
+
 abstract class Dialect {
   static Dialect detect(DatabaseMetaData metaData) throws SQLException {
     String product = metaData.getDatabaseProductName();
@@ -746,6 +754,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 
+import org.lattejava.database.migration.internal.*;
+
 final class PostgreSQLDialect extends Dialect {
   @Override
   void lock(Connection connection, String table) throws SQLException {
@@ -802,6 +812,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+
+import org.lattejava.database.migration.internal.*;
 
 final class MySQLDialect extends Dialect {
   @Override
@@ -861,6 +873,8 @@ final class MySQLDialect extends Dialect {
 package org.lattejava.database.migration;
 
 import java.sql.Connection;
+
+import org.lattejava.database.migration.internal.*;
 
 /**
  * H2, HSQLDB, and unknown databases. There is no session-scoped lock, so mutual exclusion is
@@ -933,6 +947,8 @@ package org.lattejava.database.migration;
 
 import java.util.ArrayList;
 import java.util.List;
+
+import org.lattejava.database.migration.internal.*;
 
 final class SQLScriptParser {
   private SQLScriptParser() {
@@ -1403,6 +1419,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+
+import org.lattejava.database.migration.internal.*;
 
 /**
  * Applies SQL migration scripts in SemVer order and records each applied version in a version

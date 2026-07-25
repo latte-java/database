@@ -1,13 +1,15 @@
-package org.lattejava.database.migration;
+package org.lattejava.database.migration.internal;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-final class DirectoryMigrationSource implements MigrationSource {
+import org.lattejava.database.migration.*;
+
+public final class DirectoryMigrationSource implements MigrationSource {
   private final Path directory;
 
-  DirectoryMigrationSource(Path directory) {
+  public DirectoryMigrationSource(Path directory) {
     this.directory = directory;
   }
 

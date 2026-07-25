@@ -1,4 +1,4 @@
-package org.lattejava.database.migration;
+package org.lattejava.database.migration.internal;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -10,7 +10,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
 
-interface MigrationSource {
+import org.lattejava.database.migration.*;
+
+public interface MigrationSource {
   List<Migration> load() throws MigrationException;
 
   static Migration toMigration(String fileName, byte[] bytes) throws MigrationException {

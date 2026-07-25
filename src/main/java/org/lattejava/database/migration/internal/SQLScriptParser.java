@@ -1,13 +1,12 @@
-package org.lattejava.database.migration;
+package org.lattejava.database.migration.internal;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 
-final class SQLScriptParser {
+public final class SQLScriptParser {
   private SQLScriptParser() {
   }
 
-  static List<SQLStatement> parse(String script, Dialect dialect) {
+  public static List<SQLStatement> parse(String script, Dialect dialect) {
     List<SQLStatement> statements = new ArrayList<>();
     StringBuilder current = new StringBuilder();
     String delimiter = ";";
@@ -145,15 +144,6 @@ final class SQLScriptParser {
     return statements;
   }
 
-  private static char next(String s, int i) {
-    return i + 1 < s.length() ? s.charAt(i + 1) : '\0';
-  }
-
-  private static int indexOrEnd(String s, int from) {
-    int i = s.indexOf('\n', from);
-    return i == -1 ? s.length() : i;
-  }
-
   private static int countLines(String s, int from, int to) {
     int count = 0;
     for (int i = from; i < to; i++) {
@@ -162,13 +152,6 @@ final class SQLScriptParser {
       }
     }
     return count;
-  }
-
-  private static boolean isDelimiterDirective(String script, int i) {
-    int after = i + "DELIMITER".length();
-    return script.regionMatches(true, i, "DELIMITER", 0, "DELIMITER".length())
-        && after < script.length()
-        && (script.charAt(after) == ' ' || script.charAt(after) == '\t');
   }
 
   // Returns the index of the closing $ of the opening tag ($$ or $tag$), or -1 if not a dollar quote
@@ -190,6 +173,18 @@ final class SQLScriptParser {
     return -1;
   }
 
+  private static int indexOrEnd(String s, int from) {
+    int i = s.indexOf('\n', from);
+    return i == -1 ? s.length() : i;
+  }
+
+  private static boolean isDelimiterDirective(String script, int i) {
+    int after = i + "DELIMITER".length();
+    return script.regionMatches(true, i, "DELIMITER", 0, "DELIMITER".length())
+        && after < script.length()
+        && (script.charAt(after) == ' ' || script.charAt(after) == '\t');
+  }
+
   // True when the character before a ' is a standalone E/e (PostgreSQL escape-string prefix)
   private static boolean isEStringPrefix(StringBuilder current) {
     int length = current.length();
@@ -201,5 +196,9 @@ final class SQLScriptParser {
     }
     char before = current.charAt(length - 2);
     return !Character.isLetterOrDigit(before) && before != '_' && before != '"';
+  }
+
+  private static char next(String s, int i) {
+    return i + 1 < s.length() ? s.charAt(i + 1) : '\0';
   }
 }

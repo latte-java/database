@@ -1,4 +1,6 @@
-package org.lattejava.database.migration;
+package org.lattejava.database.migration.internal;
+
+import org.lattejava.database.migration.*;
 
 /**
  * A single migration script.

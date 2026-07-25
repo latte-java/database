@@ -50,6 +50,7 @@ public class MySQLMigratorTest {
         -- dash comment; too
         CREATE TABLE my_data (id INT PRIMARY KEY, val TEXT);
         CREATE TABLE `odd;name` (id INT PRIMARY KEY);
+        INSERT INTO `odd;name` VALUES (7);
         INSERT INTO my_data VALUES (1, 'it''s; got \\'backslash\\' escapes');
         DELIMITER $$
         CREATE PROCEDURE my_add_row()
@@ -64,6 +65,7 @@ public class MySQLMigratorTest {
     assertEquals(rows(connection, "SELECT val FROM my_data ORDER BY id"), List.of(
         List.of("it's; got 'backslash' escapes"),
         List.of("inserted; by the procedure")));
+    assertEquals(rows(connection, "SELECT id FROM `odd;name`"), List.of(List.of("7")));
   }
 
   @Test

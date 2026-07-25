@@ -16,11 +16,7 @@ import static org.lattejava.database.tests.MigratorTestSupport.rows;
 import static org.lattejava.database.tests.MigratorTestSupport.sha256;
 import static org.lattejava.database.tests.MigratorTestSupport.tempDir;
 import static org.lattejava.database.tests.MigratorTestSupport.write;
-import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertThrows;
-import static org.testng.Assert.assertTrue;
-import static org.testng.Assert.expectThrows;
-import static org.testng.Assert.fail;
+import static org.testng.Assert.*;
 
 public class H2MigratorTest {
   @Test
@@ -87,7 +83,7 @@ public class H2MigratorTest {
     try (Connection connection = TestDatabases.h2()) {
       connection.setAutoCommit(false);
       new Migrator(connection, dir).migrate();
-      assertEquals(connection.getAutoCommit(), false);
+      assertFalse(connection.getAutoCommit());
     }
   }
 
@@ -219,12 +215,14 @@ public class H2MigratorTest {
         INSERT INTO torture VALUES (1, 'multi
         line; it''s got a doubled quote');
         CREATE TABLE "odd;name" (id INT PRIMARY KEY);
+        INSERT INTO "odd;name" VALUES (7);
         INSERT INTO torture VALUES (2, 'no trailing semicolon')""");
 
     try (Connection connection = TestDatabases.h2()) {
       new Migrator(connection, dir).migrate();
       assertEquals(rows(connection, "SELECT val FROM torture ORDER BY id"),
           List.of(List.of("multi\nline; it's got a doubled quote"), List.of("no trailing semicolon")));
+      assertEquals(rows(connection, "SELECT id FROM \"odd;name\""), List.of(List.of("7")));
     }
   }
 }

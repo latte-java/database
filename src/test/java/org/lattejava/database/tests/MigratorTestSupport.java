@@ -13,24 +13,24 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 
-final class MigratorTestSupport {
+public final class MigratorTestSupport {
   private MigratorTestSupport() {
   }
 
-  static Path tempDir() throws IOException {
+  public static Path tempDir() throws IOException {
     return Files.createTempDirectory("migrations");
   }
 
-  static void write(Path dir, String name, String contents) throws IOException {
+  public static void write(Path dir, String name, String contents) throws IOException {
     Files.writeString(dir.resolve(name), contents);
   }
 
-  static String sha256(Path file) throws IOException, NoSuchAlgorithmException {
+  public static String sha256(Path file) throws IOException, NoSuchAlgorithmException {
     return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
   }
 
   /** Runs a query and returns every row as a list of column string values. */
-  static List<List<String>> rows(Connection connection, String sql) throws SQLException {
+  public static List<List<String>> rows(Connection connection, String sql) throws SQLException {
     List<List<String>> results = new ArrayList<>();
     try (Statement statement = connection.createStatement();
          ResultSet resultSet = statement.executeQuery(sql)) {

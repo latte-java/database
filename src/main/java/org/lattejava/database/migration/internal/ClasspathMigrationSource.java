@@ -1,4 +1,4 @@
-package org.lattejava.database.migration;
+package org.lattejava.database.migration.internal;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,10 +12,12 @@ import java.util.List;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 
-final class ClasspathMigrationSource implements MigrationSource {
+import org.lattejava.database.migration.*;
+
+public final class ClasspathMigrationSource implements MigrationSource {
   private final String location;
 
-  ClasspathMigrationSource(String location) {
+  public ClasspathMigrationSource(String location) {
     String normalized = location.strip();
     while (normalized.startsWith("/")) {
       normalized = normalized.substring(1);

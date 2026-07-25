@@ -1,57 +1,64 @@
 package org.lattejava.database.migration;
 
-import java.nio.file.Path;
-import java.sql.Connection;
-import java.sql.DatabaseMetaData;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
+import java.nio.file.*;
+import java.sql.*;
+import java.time.*;
+import java.util.*;
+
+import org.lattejava.database.migration.internal.*;
 
 /**
- * Applies SQL migration scripts in SemVer order and records each applied version in a version
- * table (default name {@code versions}) together with the script's SHA-256 checksum and the
- * time it was applied (epoch milliseconds UTC).
+ * Applies SQL migration scripts in SemVer order and records each applied version in a version table (default name
+ * {@code versions}) together with the script's SHA-256 checksum and the time it was applied (epoch milliseconds UTC).
  *
  * <p>Migrations are files named {@code <semver>.sql} (e.g. {@code 1.36.3.sql}) loaded from a
- * directory or a classpath location. Previously applied migrations are verified against their
- * recorded checksums before anything runs; a mismatch raises {@link ChecksumException}.
- * Concurrent JVMs are serialized with a session advisory lock on PostgreSQL and MySQL/MariaDB,
- * and best-effort {@code SELECT ... FOR UPDATE} plus the primary key elsewhere.
+ * directory or a classpath location. Previously applied migrations are verified against their recorded checksums before
+ * anything runs; a mismatch raises {@link ChecksumException}. Concurrent JVMs are serialized with a session advisory
+ * lock on PostgreSQL and MySQL/MariaDB, and best-effort {@code SELECT ... FOR UPDATE} plus the primary key elsewhere.
  *
  * <p>The caller owns the {@link Connection}: it is never closed, and its original autoCommit
  * state is restored before this class returns or throws.
  */
 public class Migrator {
+  public static final String CREATE_VERSION_TABLE = """
+      CREATE TABLE %s (
+          version VARCHAR(255) NOT NULL PRIMARY KEY,
+          checksum CHAR(64) NOT NULL,
+          installed_instant BIGINT NOT NULL
+      )
+      """;
+  public static final String INSERT_INTO_VERSION = "INSERT INTO %s (version, checksum, installed_instant) VALUES (?, ?, ?)";
+  public static final String SELECT_FROM_VERSION = "SELECT version, checksum FROM %s";
+  public static final String SELECT_FROM_VERSION_FOR_UPDATE = "SELECT version FROM %s FOR UPDATE";
+
   private final Connection connection;
   private final MigrationSource source;
   private final String table;
 
-  /** Migrates from a directory, recording versions in the {@code versions} table. */
+  /**
+   * Migrates from a directory, recording versions in the {@code versions} table.
+   */
   public Migrator(Connection connection, Path directory) {
     this(connection, new DirectoryMigrationSource(directory), "versions");
   }
 
-  /** Migrates from a directory, recording versions in the named table. */
+  /**
+   * Migrates from a directory, recording versions in the named table.
+   */
   public Migrator(Connection connection, Path directory, String table) {
     this(connection, new DirectoryMigrationSource(directory), table);
   }
 
-  /** Migrates from a classpath location (e.g. {@code db/migrations}). */
+  /**
+   * Migrates from a classpath location (e.g. {@code db/migrations}).
+   */
   public Migrator(Connection connection, String classpathLocation) {
     this(connection, new ClasspathMigrationSource(classpathLocation), "versions");
   }
 
-  /** Migrates from a classpath location, recording versions in the named table. */
+  /**
+   * Migrates from a classpath location, recording versions in the named table.
+   */
   public Migrator(Connection connection, String classpathLocation, String table) {
     this(connection, new ClasspathMigrationSource(classpathLocation), table);
   }
@@ -62,9 +69,14 @@ public class Migrator {
     this.table = Objects.requireNonNull(table, "table");
   }
 
+  private static String firstLine(String sql) {
+    int newline = sql.indexOf('\n');
+    return newline == -1 ? sql : sql.substring(0, newline) + " ...";
+  }
+
   /**
-   * Runs the migration: verifies checksums of applied migrations, then applies each pending
-   * migration in its own transaction.
+   * Runs the migration: verifies checksums of applied migrations, then applies each pending migration in its own
+   * transaction.
    *
    * @return the versions applied by this run, in application order (empty when up to date)
    * @throws ChecksumException  if an applied migration's file is missing or was modified
@@ -143,13 +155,47 @@ public class Migrator {
     return applied;
   }
 
+  private boolean apply(Dialect dialect, Migration migration) throws SQLException, MigrationException {
+    connection.setAutoCommit(false);
+    try {
+      if (dialect.perMigrationGuard() && guardFindsVersion(migration.version())) {
+        connection.rollback();
+        connection.setAutoCommit(true);
+        return false; // another JVM applied it while we were running
+      }
+
+      for (SQLStatement statement : SQLScriptParser.parse(migration.contents(), dialect)) {
+        try (Statement s = connection.createStatement()) {
+          s.execute(statement.sql());
+        } catch (SQLException e) {
+          throw new MigrationException("Migration [" + migration.version() + "] failed at statement ["
+              + statement.index() + "] (line " + statement.line() + "): " + firstLine(statement.sql()), e);
+        }
+      }
+
+      try (PreparedStatement insert = connection.prepareStatement(INSERT_INTO_VERSION.formatted(table))) {
+        insert.setString(1, migration.version().toString());
+        insert.setString(2, migration.checksum());
+        insert.setLong(3, Instant.now().toEpochMilli());
+        insert.executeUpdate();
+      }
+
+      connection.commit();
+      connection.setAutoCommit(true);
+      return true;
+    } catch (SQLException | MigrationException | RuntimeException | Error e) {
+      rollbackAfterFailure(e);
+      throw e;
+    }
+  }
+
   private void ensureTable() throws SQLException, MigrationException {
     if (tableExists()) {
       return;
     }
+
     try (Statement statement = connection.createStatement()) {
-      statement.execute("CREATE TABLE " + table + " (version VARCHAR(255) NOT NULL PRIMARY KEY, "
-          + "checksum CHAR(64) NOT NULL, installed_instant BIGINT NOT NULL)");
+      statement.execute(CREATE_VERSION_TABLE.formatted(table));
     } catch (SQLException e) {
       // On dialects without an up-front lock, another JVM may have won the creation race
       if (!tableExists()) {
@@ -158,33 +204,16 @@ public class Migrator {
     }
   }
 
-  private boolean tableExists() throws SQLException {
-    DatabaseMetaData metaData = connection.getMetaData();
-    for (String candidate : new String[]{table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT)}) {
-      try (ResultSet tables = metaData.getTables(null, null, candidate, new String[]{"TABLE"})) {
-        if (tables.next()) {
+  private boolean guardFindsVersion(Version version) throws SQLException {
+    try (Statement statement = connection.createStatement();
+         ResultSet resultSet = statement.executeQuery(SELECT_FROM_VERSION_FOR_UPDATE.formatted(table))) {
+      while (resultSet.next()) {
+        if (version.toString().equals(resultSet.getString(1))) {
           return true;
         }
       }
     }
     return false;
-  }
-
-  private Map<Version, String> loadRecordedVersions() throws SQLException, MigrationException {
-    Map<Version, String> recorded = new HashMap<>();
-    try (Statement statement = connection.createStatement();
-         ResultSet resultSet = statement.executeQuery("SELECT version, checksum FROM " + table)) {
-      while (resultSet.next()) {
-        String version = resultSet.getString(1);
-        try {
-          recorded.put(Version.parse(version), resultSet.getString(2));
-        } catch (IllegalArgumentException e) {
-          throw new MigrationException(
-              "The [" + table + "] table contains a row with an invalid version [" + version + "]", e);
-        }
-      }
-    }
-    return recorded;
   }
 
   private List<Migration> loadMigrations() throws MigrationException {
@@ -198,29 +227,22 @@ public class Migrator {
     return migrations;
   }
 
-  private void verifyChecksums(Map<Version, String> recorded, List<Migration> migrations)
-      throws ChecksumException {
-    Map<Version, Migration> byVersion = new HashMap<>();
-    for (Migration migration : migrations) {
-      byVersion.put(migration.version(), migration);
+  private Map<Version, String> loadRecordedVersions() throws SQLException, MigrationException {
+    Map<Version, String> recorded = new HashMap<>();
+    try (Statement statement = connection.createStatement();
+         ResultSet resultSet = statement.executeQuery(SELECT_FROM_VERSION.formatted(table))) {
+      while (resultSet.next()) {
+        String version = resultSet.getString(1);
+        try {
+          recorded.put(Version.parse(version), resultSet.getString(2));
+        } catch (IllegalArgumentException e) {
+          throw new MigrationException(
+              "The [" + table + "] table contains a row with an invalid version [" + version + "]", e);
+        }
+      }
     }
 
-    List<String> problems = new ArrayList<>();
-    recorded.entrySet().stream()
-            .sorted(Map.Entry.comparingByKey())
-            .forEach(entry -> {
-              Migration migration = byVersion.get(entry.getKey());
-              if (migration == null) {
-                problems.add("[" + entry.getKey() + "] was applied but its migration file no longer exists");
-              } else if (!migration.checksum().equals(entry.getValue())) {
-                problems.add("[" + entry.getKey() + "] checksum mismatch - recorded [" + entry.getValue()
-                    + "] but the file is now [" + migration.checksum() + "]");
-              }
-            });
-
-    if (!problems.isEmpty()) {
-      throw new ChecksumException("Migration checksum verification failed:\n" + String.join("\n", problems));
-    }
+    return recorded;
   }
 
   private List<Migration> pending(Map<Version, String> recorded, List<Migration> migrations)
@@ -242,47 +264,9 @@ public class Migrator {
     return pending;
   }
 
-  private boolean apply(Dialect dialect, Migration migration) throws SQLException, MigrationException {
-    connection.setAutoCommit(false);
-    try {
-      if (dialect.perMigrationGuard() && guardFindsVersion(migration.version())) {
-        connection.rollback();
-        connection.setAutoCommit(true);
-        return false; // another JVM applied it while we were running
-      }
-
-      for (SQLStatement statement : SQLScriptParser.parse(migration.contents(), dialect)) {
-        try (Statement s = connection.createStatement()) {
-          s.execute(statement.sql());
-        } catch (SQLException e) {
-          throw new MigrationException("Migration [" + migration.version() + "] failed at statement ["
-              + statement.index() + "] (line " + statement.line() + "): " + firstLine(statement.sql()), e);
-        }
-      }
-
-      try (PreparedStatement insert = connection.prepareStatement(
-          "INSERT INTO " + table + " (version, checksum, installed_instant) VALUES (?, ?, ?)")) {
-        insert.setString(1, migration.version().toString());
-        insert.setString(2, migration.checksum());
-        insert.setLong(3, Instant.now().toEpochMilli());
-        insert.executeUpdate();
-      }
-
-      connection.commit();
-      connection.setAutoCommit(true);
-      return true;
-    } catch (SQLException | MigrationException e) {
-      rollbackAfterFailure(e);
-      throw e;
-    } catch (RuntimeException | Error e) {
-      rollbackAfterFailure(e);
-      throw e;
-    }
-  }
-
   /**
-   * Rolls back the in-progress migration transaction and restores autoCommit after a failure,
-   * suppressing any secondary failure onto {@code failure} rather than replacing it.
+   * Rolls back the in-progress migration transaction and restores autoCommit after a failure, suppressing any secondary
+   * failure onto {@code failure} rather than replacing it.
    */
   private void rollbackAfterFailure(Throwable failure) {
     try {
@@ -297,20 +281,42 @@ public class Migrator {
     }
   }
 
-  private boolean guardFindsVersion(Version version) throws SQLException {
-    try (Statement statement = connection.createStatement();
-         ResultSet resultSet = statement.executeQuery("SELECT version FROM " + table + " FOR UPDATE")) {
-      while (resultSet.next()) {
-        if (version.toString().equals(resultSet.getString(1))) {
+  private boolean tableExists() throws SQLException {
+    DatabaseMetaData metaData = connection.getMetaData();
+    for (String candidate : new String[]{table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT)}) {
+      try (ResultSet tables = metaData.getTables(null, null, candidate, new String[]{"TABLE"})) {
+        if (tables.next()) {
           return true;
         }
       }
     }
+
     return false;
   }
 
-  private static String firstLine(String sql) {
-    int newline = sql.indexOf('\n');
-    return newline == -1 ? sql : sql.substring(0, newline) + " ...";
+  private void verifyChecksums(Map<Version, String> recorded, List<Migration> migrations)
+      throws ChecksumException {
+    Map<Version, Migration> byVersion = new HashMap<>();
+    for (Migration migration : migrations) {
+      byVersion.put(migration.version(), migration);
+    }
+
+    List<String> problems = new ArrayList<>();
+    recorded.entrySet()
+            .stream()
+            .sorted(Map.Entry.comparingByKey())
+            .forEach(entry -> {
+              Migration migration = byVersion.get(entry.getKey());
+              if (migration == null) {
+                problems.add("[" + entry.getKey() + "] was applied but its migration file no longer exists");
+              } else if (!migration.checksum().equals(entry.getValue())) {
+                problems.add("[" + entry.getKey() + "] checksum mismatch - recorded [" + entry.getValue()
+                    + "] but the file is now [" + migration.checksum() + "]");
+              }
+            });
+
+    if (!problems.isEmpty()) {
+      throw new ChecksumException("Migration checksum verification failed:\n" + String.join("\n", problems));
+    }
   }
 }
