@@ -57,8 +57,6 @@ Public types:
 - **`ChecksumException extends MigrationException`** — checked; thrown when a recorded
   version's checksum does not match the corresponding file, or when no file exists for a
   recorded version. Collects **all** mismatches before throwing and reports them together.
-- **`SQLScriptParser`** — public (so the test module can unit-test it directly); splits a
-  script into executable statements for a given dialect.
 
 Connection ownership: the caller owns the `Connection`. The library never closes it, and it
 restores the connection's original `autoCommit` state before returning or throwing.
@@ -135,7 +133,9 @@ makes it acceptable.
 
 ## SQL script parsing
 
-`SQLScriptParser` is a single-pass lexer, parameterized by dialect capabilities:
+`SQLScriptParser` is an internal (package-private) single-pass lexer, parameterized by
+dialect capabilities. It is exercised through the `Migrator` API by the integration-test
+scripts rather than unit-tested directly, so it needs no public surface:
 
 - Understood everywhere: `--` line comments, `/* … */` block comments, `'…'` strings with
   `''` escaping, `"…"` quoted identifiers, `;` statement terminator at top level.
@@ -187,22 +187,40 @@ Test-scope dependencies added to `project.latte`: `org.postgresql:postgresql`,
 `com.mysql:mysql-connector-j`, `com.h2database:h2` (versions chosen at implementation time).
 The existing `Placeholder`/`PlaceholderTest` files are deleted.
 
-- **Unit tests** (no database): `Version` parsing and precedence (semver.org fixture cases,
-  including pre-release ordering and rejection of build metadata); `SQLScriptParser` per
-  dialect — comments, string edge cases, dollar-quoting, nested comments, `DELIMITER`
-  procedures, `#` comments, statements without trailing `;`; source loading from a directory
-  and from the classpath (including from a jar built on the fly); checksum stability.
-- **H2 integration** (in-memory, always runs): fresh database creates the table and applies
-  everything; second run is a no-op; custom table name; modified applied file →
-  `ChecksumException` (reporting all mismatches); deleted applied file → `ChecksumException`;
-  out-of-order file → `MigrationException`; failing statement → `MigrationException` and no
-  version row recorded.
-- **PostgreSQL / MySQL integration** (connects to localhost — native or Docker; throws
-  TestNG `SkipException` with a clear message when unreachable): full migrate flow; stored
-  procedure scripts (`$$` bodies on PG, `DELIMITER` bodies on MySQL); rollback behavior on
-  failure (PG: nothing applied; MySQL: version row absent); concurrency — two threads with
-  separate connections race `migrate()` and every migration is applied exactly once; lock
-  waiting — second connection blocks until the first finishes.
+All tests are integration tests driven through the `Migrator` public API — there are no
+isolated unit tests. The splitter's correctness criterion is "the real engine accepted
+exactly what we sent," which asserting on split output in a unit test can only assume; the
+same goes for SemVer ordering (observed through application order and the versions table)
+and source loading. H2 scenarios always run; PostgreSQL and MySQL scenarios connect to
+localhost (native or Docker) and throw TestNG `SkipException` with a clear message when the
+database is unreachable.
+
+The fixture migration scripts per dialect deliberately pack in the hard parsing cases:
+
+- Line comments (`--` everywhere, `#` on MySQL) and block comments — including nested block
+  comments on PostgreSQL, and comments containing semicolons and quotes.
+- Multiline string literals; `''` doubling; backslash escapes (MySQL strings, PG `E'…'`).
+- Quoted identifiers (`"…"`, backticks on MySQL) containing semicolons.
+- Stored procedures/functions with semicolons in their bodies: `$$`-quoted on PostgreSQL,
+  `DELIMITER`-wrapped on MySQL — then *called* by a later statement so the test proves the
+  body reached the server intact.
+- Statements with and without trailing `;`, blank fragments, odd whitespace.
+
+Scenarios, run against each available database:
+
+- Fresh database: version table created, all migrations applied in SemVer order (order
+  observed via data effects, e.g. rows appended by each script), checksums recorded.
+- Second run is a no-op; custom table name works.
+- Checksums: file modified after being applied → `ChecksumException` reporting **all**
+  mismatches; file deleted after being applied → `ChecksumException`.
+- Failure modes: invalid file name, build metadata in a file name, two files with equal
+  precedence, out-of-order version, unparseable version row in the table →
+  `MigrationException`; failing statement mid-script → `MigrationException` with no version
+  row recorded (and on PostgreSQL, no schema trace at all).
+- Source loading: from a directory and from the classpath (exploded directory and jar).
+- Concurrency (PostgreSQL/MySQL): two threads with separate connections race `migrate()` —
+  every migration applies exactly once; the second connection blocks until the first
+  finishes.
 
 Connection details for local databases come from environment variables with sensible defaults
 (e.g. `MIGRATION_TEST_PG_URL`, defaulting to `jdbc:postgresql://localhost:5432/...`); exact
