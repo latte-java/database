@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -71,13 +72,24 @@ public class Migrator {
    */
   public List<Version> migrate() throws MigrationException {
     boolean originalAutoCommit;
-    Dialect dialect;
     try {
       originalAutoCommit = connection.getAutoCommit();
       connection.setAutoCommit(true);
-      dialect = Dialect.detect(connection.getMetaData());
     } catch (SQLException e) {
       throw new MigrationException("Unable to inspect the database connection", e);
+    }
+
+    Dialect dialect;
+    try {
+      dialect = Dialect.detect(connection.getMetaData());
+    } catch (SQLException e) {
+      MigrationException failure = new MigrationException("Unable to inspect the database connection", e);
+      try {
+        connection.setAutoCommit(originalAutoCommit);
+      } catch (SQLException restoreFailure) {
+        failure.addSuppressed(restoreFailure);
+      }
+      throw failure;
     }
 
     List<Version> applied = new ArrayList<>();
@@ -148,7 +160,7 @@ public class Migrator {
 
   private boolean tableExists() throws SQLException {
     DatabaseMetaData metaData = connection.getMetaData();
-    for (String candidate : new String[]{table, table.toUpperCase(), table.toLowerCase()}) {
+    for (String candidate : new String[]{table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT)}) {
       try (ResultSet tables = metaData.getTables(null, null, candidate, new String[]{"TABLE"})) {
         if (tables.next()) {
           return true;
@@ -260,17 +272,28 @@ public class Migrator {
       connection.setAutoCommit(true);
       return true;
     } catch (SQLException | MigrationException e) {
-      try {
-        connection.rollback();
-      } catch (SQLException rollbackFailure) {
-        e.addSuppressed(rollbackFailure);
-      }
-      try {
-        connection.setAutoCommit(true);
-      } catch (SQLException r) {
-        e.addSuppressed(r);
-      }
+      rollbackAfterFailure(e);
       throw e;
+    } catch (RuntimeException | Error e) {
+      rollbackAfterFailure(e);
+      throw e;
+    }
+  }
+
+  /**
+   * Rolls back the in-progress migration transaction and restores autoCommit after a failure,
+   * suppressing any secondary failure onto {@code failure} rather than replacing it.
+   */
+  private void rollbackAfterFailure(Throwable failure) {
+    try {
+      connection.rollback();
+    } catch (SQLException rollbackFailure) {
+      failure.addSuppressed(rollbackFailure);
+    }
+    try {
+      connection.setAutoCommit(true);
+    } catch (SQLException r) {
+      failure.addSuppressed(r);
     }
   }
 
