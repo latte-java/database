@@ -102,15 +102,23 @@ public class Migrator {
     } catch (SQLException e) {
       failure = new MigrationException("Migration failed", e);
     } finally {
-      try {
-        connection.setAutoCommit(true);
-        if (locked) {
+      if (locked) {
+        try {
+          connection.setAutoCommit(true);
           dialect.unlock(connection, table);
+        } catch (SQLException e) {
+          if (failure == null) {
+            failure = new MigrationException("Unable to release the migration lock", e);
+          } else {
+            failure.addSuppressed(e);
+          }
         }
+      }
+      try {
         connection.setAutoCommit(originalAutoCommit);
       } catch (SQLException e) {
         if (failure == null) {
-          failure = new MigrationException("Unable to release the migration lock", e);
+          failure = new MigrationException("Unable to restore the connection state", e);
         } else {
           failure.addSuppressed(e);
         }
@@ -227,6 +235,7 @@ public class Migrator {
     try {
       if (dialect.perMigrationGuard() && guardFindsVersion(migration.version())) {
         connection.rollback();
+        connection.setAutoCommit(true);
         return false; // another JVM applied it while we were running
       }
 
@@ -248,6 +257,7 @@ public class Migrator {
       }
 
       connection.commit();
+      connection.setAutoCommit(true);
       return true;
     } catch (SQLException | MigrationException e) {
       try {
@@ -255,9 +265,12 @@ public class Migrator {
       } catch (SQLException rollbackFailure) {
         e.addSuppressed(rollbackFailure);
       }
+      try {
+        connection.setAutoCommit(true);
+      } catch (SQLException r) {
+        e.addSuppressed(r);
+      }
       throw e;
-    } finally {
-      connection.setAutoCommit(true);
     }
   }
 
