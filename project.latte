@@ -1,6 +1,10 @@
 project(group: "org.lattejava", name: "database", version: "0.1.0", licenses: ["MIT"]) {
   workflow {
     standard()
+    semanticVersions {
+      mapping(id: "io.r2dbc:r2dbc-spi:1.0.0.RELEASE", version: "1.0.0")
+      mapping(id: "io.r2dbc:r2dbc-spi-parent:1.0.0.RELEASE", version: "1.0.0")
+    }
   }
   publishWorkflow {
     latte()
@@ -23,12 +27,12 @@ project(group: "org.lattejava", name: "database", version: "0.1.0", licenses: ["
 }
 
 // Plugins
-database = loadPlugin(id: "org.lattejava.plugin:database:0.4.0")
-dependency = loadPlugin(id: "org.lattejava.plugin:dependency:0.4.0")
-idea = loadPlugin(id: "org.lattejava.plugin:idea:0.4.1")
-java = loadPlugin(id: "org.lattejava.plugin:java:0.4.4")
-javaTestNG = loadPlugin(id: "org.lattejava.plugin:java-testng:0.4.0")
-release = loadPlugin(id: "org.lattejava.plugin:release-git:0.4.0")
+database = loadPlugin(id: "org.lattejava.plugin:database:0.6.0")
+dependency = loadPlugin(id: "org.lattejava.plugin:dependency:0.6.0")
+idea = loadPlugin(id: "org.lattejava.plugin:idea:0.6.1")
+java = loadPlugin(id: "org.lattejava.plugin:java:0.6.0")
+javaTestNG = loadPlugin(id: "org.lattejava.plugin:java-testng:0.6.0")
+release = loadPlugin(id: "org.lattejava.plugin:release-git:0.6.0")
 
 // Plugin settings
 java.settings.javaVersion = "25"
